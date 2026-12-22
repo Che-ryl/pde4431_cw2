@@ -11,6 +11,8 @@ This project simulates a four-degree-of-freedom R-P-R-R robot manipulator in Pyt
 | J3 | Revolute | Shoulder rotation |
 | J4 | Revolute | Elbow rotation |
 
+Youtube video link: https://www.youtube.com/watch?v=4T3EOs6gJRs
+
 ## Standard D-H Parameters
 
 The robot is modelled using the standard Denavit–Hartenberg convention. Each joint transformation is defined by four parameters:
