@@ -11,7 +11,7 @@ This project simulates a four-degree-of-freedom R-P-R-R robot manipulator in Pyt
 | J3 | Revolute | Shoulder rotation |
 | J4 | Revolute | Elbow rotation |
 
-Youtube video link: https://www.youtube.com/watch?v=4T3EOs6gJRs
+Youtube video link: https://youtu.be/4T3EOs6gJRs
 
 ## Standard D-H Parameters
 
