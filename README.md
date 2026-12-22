@@ -45,16 +45,14 @@ The overall transformation is $T_{04}=A_1A_2A_3A_4$. The first three entries of 
 ## Screenshots
 
 **Robot and kinematics interface**
+<img width="2680" height="1514" alt="image" src="https://github.com/user-attachments/assets/cefa694a-62b7-41a9-8499-48bd94af05a0" />
 
-<!-- Upload the robot interface screenshot here. -->
 
 **Pick-and-place operation**
-
-<!-- Upload a screenshot of the robot picking or placing an object here. -->
+<img width="2674" height="1540" alt="image" src="https://github.com/user-attachments/assets/1e296249-5310-4c76-a4c9-9b3f4d17bf17" />
 
 **Completed sequence**
-
-<!-- Upload a screenshot showing all three objects on their shelves here. -->
+<img width="2638" height="1470" alt="image" src="https://github.com/user-attachments/assets/d3f6081b-2da0-41f5-b7dc-10a79e6b4101" />
 
 ## How the Code Works
 
