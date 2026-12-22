@@ -154,12 +154,17 @@ class NumericBox(TextBox):
             super().stop_typing()
 
 
+class MotionCancelled(Exception):
+    """Internal signal that Reset interrupted the current motion."""
+
+
 class RobotApp:
     def __init__(self):
         self.q = HOME_Q.copy()
         self.object_state = {name: "floor" for name in OBJECTS}
         self.carrying = None
         self.busy = False
+        self.cancel_requested = False
         self.syncing = False
         self.target = None
         self.fig = plt.figure(figsize=(13.5, 7.6), facecolor="#f5f7fa")
@@ -253,7 +258,7 @@ class RobotApp:
             ax.text(x,y,z+.025,name,fontsize=8,color="#70431e")
 
         # Separate fixed column, prismatic segment and two revolute links.
-        (self.column_line,) = ax.plot([],[],[], color="#64748b", lw=4)
+        (self.column_line,) = ax.plot([],[],[], color="#2563eb", lw=4)
         (self.slide_line,) = ax.plot([],[],[], color="#f59e0b", lw=5)
         (self.arm_line,) = ax.plot([],[],[], color="#2563eb", lw=4)
         (self.revolute_markers,) = ax.plot([],[],[], "o", color="#1d4ed8",
@@ -363,19 +368,29 @@ class RobotApp:
             q = inverse_kinematics(*target, previous=self.q)
             self.target = target
             self.busy = True
+            self.cancel_requested = False
             self.animate(q, "IK: moving to target.")
             error = np.linalg.norm(forward_kinematics(self.q)[-1]-target)
             self.update(f"IK target reached  |  position error: {error:.2e} m")
+        except MotionCancelled:
+            pass  # Reset already restored the entire scene.
         except (ValueError, RuntimeError) as exc:
             self.error(exc)
         finally:
+            self.cancel_requested = False
             self.busy = False
 
+    def check_cancelled(self):
+        if self.cancel_requested:
+            raise MotionCancelled()
+
     def animate(self, goal, message, steps=12):
+        self.check_cancelled()
         start = self.q.copy()
         delta = np.asarray(goal)-start
         delta[[0,2,3]] = wrap(delta[[0,2,3]])
         for i in range(1, steps+1):
+            self.check_cancelled()
             if not plt.fignum_exists(self.fig.number):
                 raise RuntimeError("Window closed.")
             self.q = start + (i/steps)*delta
@@ -383,13 +398,19 @@ class RobotApp:
             if i == steps:
                 self.q = np.asarray(goal).copy()
             self.update(message)
+            # The GUI processes button clicks here, including Reset.
             plt.pause(.01)
+            # Check again even on the final frame so the cancelled sequence
+            # cannot attach/release an object or advance to another movement.
+            self.check_cancelled()
 
     def move(self, point, message):
+        self.check_cancelled()
         self.target = np.asarray(point)
         self.animate(inverse_kinematics(*point, previous=self.q), message)
 
     def pick_and_place(self, name):
+        self.check_cancelled()
         if self.object_state[name] == "placed":
             self.update(f"{name} is already placed.")
             return
@@ -411,39 +432,56 @@ class RobotApp:
         self.target = None
         self.update(f"{name} placed successfully.")
 
-    def reset_state(self):
+    def reset_state(self, message="Home pose — all objects on the floor."):
         self.q = HOME_Q.copy()
         self.target = None
         self.carrying = None
         self.object_state = {name:"floor" for name in OBJECTS}
         self.ax.set_zlim(-.05,1.25)
         self.ax.set_box_aspect((2,2,1.30))
-        self.update("Home pose — all objects on the floor.")
+        for box, xyz in zip(self.ik_boxes, forward_kinematics(self.q)[-1]):
+            box.show_value(f"{xyz:.4f}")
+        self.update(message)
 
     def reset(self, _=None):
-        if not self.busy: self.reset_state()
+        # Never ignore Reset while busy. Restore the scene at once and leave
+        # busy=True until the interrupted callback has safely unwound.
+        if self.busy:
+            self.cancel_requested = True
+            self.reset_state("Stopped and reset — all objects on the floor.")
+        else:
+            self.reset_state()
 
     def run_one(self, name):
         if self.busy: return
         self.busy = True
+        self.cancel_requested = False
         try:
             self.pick_and_place(name)
+        except MotionCancelled:
+            pass  # Reset already restored the entire scene.
         except (ValueError, RuntimeError) as exc:
             self.error(exc)
         finally:
+            self.cancel_requested = False
             self.busy = False
 
     def run_all(self, _=None):
         if self.busy: return
         self.busy = True
+        self.cancel_requested = False
         try:
             self.reset_state()
             for name in OBJECTS:
+                self.check_cancelled()
                 self.pick_and_place(name)
             self.update("Complete — all three objects placed on their shelves.")
+        except MotionCancelled:
+            pass  # Reset already restored the entire scene.
         except (ValueError, RuntimeError) as exc:
             self.error(exc)
         finally:
+            self.cancel_requested = False
             self.busy = False
 
 
