@@ -12,7 +12,6 @@ from __future__ import annotations
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Button, Slider, TextBox
-from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 L0, L3, L4 = 0.30, 0.50, 0.40
 D2_MIN, D2_MAX = 0.0, 0.50
@@ -137,21 +136,22 @@ def from_display(values):
     return q
 
 
-def cylinder_faces(start, end, radius, n=16):
-    """Faces for a real 3D cylindrical link or joint, not a 2D projection."""
-    a, b = np.asarray(start, float), np.asarray(end, float)
-    length = np.linalg.norm(b-a)
-    if length < 1e-9:
-        return []
-    direction = (b-a)/length
-    ref = np.eye(3)[np.argmin(np.abs(direction))]
-    u = np.cross(direction, ref)
-    u /= np.linalg.norm(u)
-    v = np.cross(direction, u)
-    angles = np.arange(n)*2*np.pi/n
-    ring = radius*(np.cos(angles)[:, None]*u + np.sin(angles)[:, None]*v)
-    p, q = a+ring, b+ring
-    return [p, q[::-1]] + [[p[i], p[(i+1)%n], q[(i+1)%n], q[i]] for i in range(n)]
+class NumericBox(TextBox):
+    """A normal editable TextBox without stray programmatic-update cursors."""
+
+    def show_value(self, value):
+        # TextBox.set_val() renders a cursor and forces a full canvas draw.
+        # Update just the text artist instead; RobotApp draws once per frame.
+        if self.text != value:
+            self.text_disp.set_text(value)
+            self.cursor_index = len(value)
+        if not self.capturekeystrokes:
+            self.cursor.set_visible(False)
+
+    def stop_typing(self):
+        # Matplotlib otherwise redraws even an unfocused box on every click.
+        if self.capturekeystrokes or self.cursor.get_visible():
+            super().stop_typing()
 
 
 class RobotApp:
@@ -162,7 +162,7 @@ class RobotApp:
         self.busy = False
         self.syncing = False
         self.target = None
-        self.fig = plt.figure(figsize=(15, 8.5), facecolor="#f5f7fa")
+        self.fig = plt.figure(figsize=(13.5, 7.6), facecolor="#f5f7fa")
         if hasattr(self.fig.canvas.manager, "set_window_title"):
             self.fig.canvas.manager.set_window_title("PDE4431 CW2 | R-P-R-R Robot")
         self.ax = self.fig.add_axes([.015, .215, .60, .68], projection="3d")
@@ -180,9 +180,13 @@ class RobotApp:
             slider = Slider(self.fig.add_axes([.705, ypos, .165, .026]), "", low, high,
                             valinit=initial, valfmt="%.3f" if i==1 else "%.1f")
             slider.valtext.set_visible(False)
+            # Hide the static initial-position guide, leaving only the handle.
+            if hasattr(slider, "vline"):
+                slider.vline.set_visible(False)
+            slider.drawon = False  # RobotApp.update() redraws the whole window.
             slider.on_changed(self.slider_changed)
             self.sliders.append(slider)
-            box = TextBox(self.fig.add_axes([.885, ypos-.006, .09, .04]), "",
+            box = NumericBox(self.fig.add_axes([.885, ypos-.006, .09, .04]), "",
                           initial=self.format_joint(i, initial))
             self.fk_boxes.append(box)
         self.buttons = []
@@ -193,7 +197,7 @@ class RobotApp:
         for i, (name, val) in enumerate(zip("XYZ", forward_kinematics(self.q)[-1])):
             x = .65+i*.113
             self.fig.text(x, .518, name, fontsize=10, weight="bold")
-            self.ik_boxes.append(TextBox(self.fig.add_axes([x, .472, .096, .04]), "",
+            self.ik_boxes.append(NumericBox(self.fig.add_axes([x, .472, .096, .04]), "",
                                          initial=f"{val:.4f}"))
         self.button([.83, .414, .145, .045], "Move to XYZ", self.apply_ik)
         self.fig.text(.63, .379, "Standard DH parameters", fontsize=13, weight="bold")
@@ -239,27 +243,27 @@ class RobotApp:
                xlabel="X (m)", ylabel="Y (m)", zlabel="Z (m)")
         ax.set_box_aspect((2,2,1.30))
         ax.view_init(elev=24, azim=-55)
-        # The floor remains at z=0; mathematical FK can go below the floor.
-        floor = [[(-.98,-.98,0),(.98,-.98,0),(.98,.98,0),(-.98,.98,0)]]
-        ax.add_collection3d(Poly3DCollection(floor, facecolor="#94a3b8", alpha=.10,
-                                               edgecolor="#64748b"))
+        # Lightweight 3D line artists. Keep the shelves and floor outlines static.
+        ax.plot([-.98,.98,.98,-.98,-.98], [-.98,-.98,.98,.98,-.98],
+                [0.]*5, color="#94a3b8", linewidth=1, alpha=.6)
         for name, info in SHELVES.items():
-            x,y,z = info["place"]; z -= OBJECT_SIZE; h=.14
-            face = [[(x-h,y-h,z),(x+h,y-h,z),(x+h,y+h,z),(x-h,y+h,z)]]
-            ax.add_collection3d(Poly3DCollection(face, facecolor="#b98756",
-                                                   edgecolor="#815932", alpha=.75))
+            x, y, z = info["place"]; z -= OBJECT_SIZE; h = .14
+            ax.plot([x-h,x+h,x+h,x-h,x-h], [y-h,y-h,y+h,y+h,y-h],
+                    [z]*5, color="#966134", linewidth=2)
             ax.text(x,y,z+.025,name,fontsize=8,color="#70431e")
-        self.parts = {}
-        for name,color in [
-            ("base","#64748b"), ("column","#8795a5"), ("slide","#f59e0b"),
-            ("yaw","#2563eb"), ("shoulder","#2563eb"), ("upper","#3b82b6"),
-            ("elbow","#2563eb"), ("forearm","#3b82b6")]:
-            part = Poly3DCollection([], facecolor=color, edgecolor="#374151", linewidth=.25)
-            ax.add_collection3d(part)
-            self.parts[name] = part
+
+        # Separate fixed column, prismatic segment and two revolute links.
+        (self.column_line,) = ax.plot([],[],[], color="#64748b", lw=4)
+        (self.slide_line,) = ax.plot([],[],[], color="#f59e0b", lw=5)
+        (self.arm_line,) = ax.plot([],[],[], color="#2563eb", lw=4)
+        (self.revolute_markers,) = ax.plot([],[],[], "o", color="#1d4ed8",
+                                          markeredgecolor="white", ms=8)
+        (self.prismatic_marker,) = ax.plot([],[],[], "s", color="#f59e0b",
+                                          markeredgecolor="white", ms=7)
         self.labels = [ax.text(0,0,0,label,fontsize=9,weight="bold",color=color,zorder=30)
                        for label,color in [("J1 (R)","#1d4ed8"),("J2 (P)","#b45309"),
                                            ("J3 (R)","#1d4ed8"),("J4 (R)","#1d4ed8")]]
+        self.labels[1].set_horizontalalignment("right")
         (self.ee_marker,) = ax.plot([],[],[], "o", color="crimson", ms=6, label="End effector")
         (self.target_marker,) = ax.plot([],[],[], "x", color="#111827", ms=10, mew=2, label="IK target")
         self.fingers = [ax.plot([],[],[],color="crimson",lw=3)[0] for _ in range(2)]
@@ -270,9 +274,6 @@ class RobotApp:
                                              ms=9,label=name)[0]
         ax.legend(loc="upper left", fontsize=8, framealpha=.85)
 
-    def part(self,name,a,b,radius):
-        self.parts[name].set_verts(cylinder_faces(a,b,radius))
-
     @staticmethod
     def line(artist, points):
         pts = np.asarray(points).reshape(-1,3)
@@ -281,25 +282,22 @@ class RobotApp:
     def update(self, message=None):
         T = transforms(self.q)
         p0, p1, p2, p3, ee = T[:, :3, 3]
-        zlo = min(-.05, float(np.min(T[:,2,3]))-.12)
-        zhi = max(1.25, float(np.max(T[:,2,3]))+.12)
-        if not np.allclose(self.ax.get_zlim(), [zlo,zhi]):
-            self.ax.set_zlim(zlo,zhi)
-            self.ax.set_box_aspect((2,2,zhi-zlo))
-        zaxis = np.array([0.,0.,1.])
+        # Expand the vertical view only if necessary, not on every frame.
+        zlo, zhi = self.ax.get_zlim()
+        new_lo = min(zlo, float(np.min(T[:,2,3]))-.06)
+        new_hi = max(zhi, float(np.max(T[:,2,3]))+.06)
+        if (new_lo, new_hi) != (zlo, zhi):
+            self.ax.set_zlim(new_lo, new_hi)
+            self.ax.set_box_aspect((2,2,new_hi-new_lo))
         hinge = T[2,:3,2]
-        # Physical joints occur at the INPUT origins of their DH rows.
-        # J2 starts at p1 and extends to p2. J3 pivots at p2, J4 at p3.
-        self.part("base", p0, p0+.055*zaxis, .14)
-        self.part("yaw", p0+.055*zaxis, p0+.115*zaxis, .095)
-        self.part("column", p0+.115*zaxis, p1, .052)
-        self.part("slide", p1-.035*zaxis, p2+.025*zaxis, .037)
-        self.part("shoulder", p2-.075*hinge, p2+.075*hinge, .055)
-        self.part("upper", p2,p3,.034)
-        self.part("elbow", p3-.063*hinge,p3+.063*hinge,.048)
-        self.part("forearm",p3,ee,.027)
+        # J1 at base, J2 from p1 to p2, J3 at shoulder, J4 at elbow.
+        self.line(self.column_line, [p0,p1])
+        self.line(self.slide_line, [p1,p2])
+        self.line(self.arm_line, [p2,p3,ee])
+        self.line(self.revolute_markers, [p0,p2,p3])
+        self.line(self.prismatic_marker, [p1])
         for artist, pos in zip(self.labels, [
-                p0+np.array([.22,0,.07]), (p1+p2)/2+np.array([-.38,0,-.045]),
+                p0+np.array([.11,0,.045]), (p1+p2)/2+np.array([-.09,0,0]),
                 p2+np.array([.035,.03,.085]), p3+np.array([0,0,.075])]):
             artist.set_position_3d(pos)
         self.line(self.ee_marker,[ee])
@@ -316,7 +314,9 @@ class RobotApp:
             values = [f"J{i}", "P" if i==2 else "R", f"{np.degrees(row[0]):.2f}",
                       f"{row[1]:.4f}",f"{row[2]:.4f}",f"{np.degrees(row[3]):.2f}"]
             for j, value in enumerate(values):
-                self.table[i,j].get_text().set_text(value)
+                text = self.table[i,j].get_text()
+                if text.get_text() != value:
+                    text.set_text(value)
         self.xyz_text.set_text(f"End effector  X: {ee[0]:.4f} m    Y: {ee[1]:.4f} m    Z: {ee[2]:.4f} m")
         if message is not None:
             self.status.set_text(message)
@@ -325,16 +325,11 @@ class RobotApp:
         try:
             for i, val in enumerate(display_q(self.q)):
                 slider, box = self.sliders[i], self.fk_boxes[i]
-                slider.eventson = False
-                slider.drawon = False
-                slider.set_val(val)
-                slider.eventson = True
-                slider.drawon = True
-                new = self.format_joint(i,val)
-                if box.text != new:
-                    box.eventson = False
-                    box.set_val(new)
-                    box.eventson = True
+                if abs(slider.val-val) > 1e-12:
+                    slider.eventson = False
+                    slider.set_val(val)
+                    slider.eventson = True
+                box.show_value(self.format_joint(i,val))
         finally:
             self.syncing = False
         self.fig.canvas.draw_idle()
@@ -376,19 +371,19 @@ class RobotApp:
         finally:
             self.busy = False
 
-    def animate(self, goal, message, steps=20):
+    def animate(self, goal, message, steps=12):
         start = self.q.copy()
         delta = np.asarray(goal)-start
         delta[[0,2,3]] = wrap(delta[[0,2,3]])
-        for s in np.linspace(0,1,steps):
+        for i in range(1, steps+1):
             if not plt.fignum_exists(self.fig.number):
                 raise RuntimeError("Window closed.")
-            self.q = start + s*delta
+            self.q = start + (i/steps)*delta
             self.q[[0,2,3]] = wrap(self.q[[0,2,3]])
+            if i == steps:
+                self.q = np.asarray(goal).copy()
             self.update(message)
-            plt.pause(.015)
-        self.q = np.asarray(goal).copy()
-        self.update(message)
+            plt.pause(.01)
 
     def move(self, point, message):
         self.target = np.asarray(point)
@@ -421,6 +416,8 @@ class RobotApp:
         self.target = None
         self.carrying = None
         self.object_state = {name:"floor" for name in OBJECTS}
+        self.ax.set_zlim(-.05,1.25)
+        self.ax.set_box_aspect((2,2,1.30))
         self.update("Home pose — all objects on the floor.")
 
     def reset(self, _=None):
