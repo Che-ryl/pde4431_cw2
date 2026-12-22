@@ -18,6 +18,11 @@ D2_MIN, D2_MAX = 0.0, 0.50
 OBJECT_SIZE, HOVER_HEIGHT = 0.04, 0.14
 HOME_Q = np.array([0., 0.25, np.radians(20.), np.radians(-70.)])
 
+# Relative singular-value thresholds for the normalized Jacobians.
+# A near-singularity is a conditioning warning, not exact rank loss.
+RANK_TOL = 1e-8
+NEAR_SINGULAR_TOL = 0.05
+
 OBJECTS = {
     "Object 1": {"pick": (.60, .00, OBJECT_SIZE), "color": "darkorange", "shelf": "Shelf 1"},
     "Object 2": {"pick": (.48, .28, OBJECT_SIZE), "color": "mediumseagreen", "shelf": "Shelf 2"},
@@ -64,6 +69,74 @@ def transforms(q):
 def forward_kinematics(q):
     """Return the five frame-origin positions including the end effector."""
     return transforms(q)[:, :3, 3]
+
+
+def geometric_jacobian(q, T=None):
+    """6x4 geometric Jacobian in base coordinates: [linear; angular] velocity.
+
+    Columns are in the order [theta1, d2, theta3, theta4].
+    Revolute columns use z_i-1 cross (p_ee - p_i-1) and z_i-1.
+    The prismatic column uses z_i-1 for linear velocity and zero for angular.
+    """
+    if T is None:
+        T = transforms(q)
+    ee = T[-1, :3, 3]
+    J = np.zeros((6, 4))
+    for i in range(4):
+        axis = T[i, :3, 2]
+        if i == 1:  # J2 is prismatic.
+            J[:3, i] = axis
+        else:
+            J[:3, i] = np.cross(axis, ee - T[i, :3, 3])
+            J[3:, i] = axis
+    return J
+
+
+def position_jacobian(q):
+    """3x4 Jacobian mapping joint rates to end-effector XYZ velocity."""
+    return geometric_jacobian(q)[:3, :]
+
+
+def jacobian_condition(J):
+    """Compute numerical rank and reciprocal condition number from SVD."""
+    sigma = np.linalg.svd(J, compute_uv=False)
+    ratio = float(sigma[-1] / sigma[0]) if sigma[0] > 0 else 0.0
+    rank = int(np.count_nonzero(sigma > RANK_TOL * sigma[0]))
+    maximum_rank = min(J.shape)
+    state = ("SINGULAR" if rank < maximum_rank else
+             "NEAR SINGULAR" if ratio < NEAR_SINGULAR_TOL else "NORMAL")
+    return {"rank": rank, "max_rank": maximum_rank,
+            "rcond": ratio, "state": state}
+
+
+def singularity_info(q, T=None):
+    """Classify the XYZ task and the full geometric Jacobian separately.
+
+    For conditioning, normalize translational output by arm reach and
+    prismatic joint rate by the same length. This makes the threshold
+    dimensionless without changing exact rank.
+    """
+    if T is None:
+        T = transforms(q)
+    J = geometric_jacobian(q, T).copy()
+    length = L3 + L4
+    J[:, 1] *= length
+    J[:3, :] /= length
+    return jacobian_condition(J[:3, :]), jacobian_condition(J)
+
+
+def singularity_reason(q, T, position, pose):
+    """Describe the geometry behind rank loss or near-rank loss."""
+    if position["state"] == "SINGULAR":
+        radius = np.hypot(*T[-1, :2, 3])
+        if radius < 1e-7:
+            return "End effector on base axis: tangential XYZ motion is lost."
+        return "Both arm links horizontal: radial XYZ motion is lost."
+    if pose["state"] == "SINGULAR":
+        return "Upper arm horizontal: geometric Jacobian loses one rank."
+    if "NEAR SINGULAR" in (position["state"], pose["state"]):
+        return "Near rank loss: some velocity directions are poorly conditioned."
+    return "No rank loss detected."
 
 
 def wrap(angle):
@@ -224,6 +297,9 @@ class RobotApp:
             self.table[row,col].set_facecolor("#ffdeb3")
         self.xyz_text = self.fig.text(.035, .145, "", fontsize=12, weight="bold", color="#153a61")
         self.status = self.fig.text(.035, .106, "", fontsize=10, color="#475569")
+        self.position_singularity = self.fig.text(.63, .155, "", fontsize=10, weight="bold")
+        self.pose_singularity = self.fig.text(.63, .126, "", fontsize=10, weight="bold")
+        self.singularity_detail = self.fig.text(.63, .099, "", fontsize=8.5, color="#475569")
         for i, (name, callback) in enumerate([
             ("Run sequence", self.run_all), ("Pick Object 1", lambda e: self.run_one("Object 1")),
             ("Pick Object 2", lambda e: self.run_one("Object 2")),
@@ -271,6 +347,9 @@ class RobotApp:
         self.labels[1].set_horizontalalignment("right")
         (self.ee_marker,) = ax.plot([],[],[], "o", color="crimson", ms=6, label="End effector")
         (self.target_marker,) = ax.plot([],[],[], "x", color="#111827", ms=10, mew=2, label="IK target")
+        (self.singularity_ring,) = ax.plot([],[],[], "o", linestyle="none",
+                                          markerfacecolor="none", markeredgecolor="#dc2626",
+                                          ms=15, mew=2, zorder=35)
         self.fingers = [ax.plot([],[],[],color="crimson",lw=3)[0] for _ in range(2)]
         self.obj_artists = {}
         for name, info in OBJECTS.items():
@@ -306,6 +385,7 @@ class RobotApp:
                 p2+np.array([.035,.03,.085]), p3+np.array([0,0,.075])]):
             artist.set_position_3d(pos)
         self.line(self.ee_marker,[ee])
+        self.update_singularity(T, ee)
         self.line(self.target_marker,[] if self.target is None else [self.target])
         direction = T[-1,:3,0]
         for s, artist in zip([-1,1],self.fingers):
@@ -338,6 +418,27 @@ class RobotApp:
         finally:
             self.syncing = False
         self.fig.canvas.draw_idle()
+
+    def update_singularity(self, T, ee):
+        """Update live rank, conditioning and warning ring in the 3D view."""
+        position, pose = singularity_info(self.q, T)
+        colors = {"NORMAL": "#16794b", "NEAR SINGULAR": "#a05b06",
+                  "SINGULAR": "#b91c1c"}
+        for text, label, info in [
+            (self.position_singularity, "XYZ", position),
+            (self.pose_singularity, "Geometric", pose),
+        ]:
+            state = info["state"]
+            text.set_text(f"{label}: {state}   |   Rank {info['rank']}/{info['max_rank']}"
+                          f"   |   rcond {info['rcond']:.3f}")
+            text.set_color(colors[state])
+        self.singularity_detail.set_text(singularity_reason(self.q, T, position, pose))
+        states = (position["state"], pose["state"])
+        warning = "SINGULAR" if "SINGULAR" in states else (
+            "NEAR SINGULAR" if "NEAR SINGULAR" in states else None)
+        self.line(self.singularity_ring, [ee] if warning else [])
+        if warning:
+            self.singularity_ring.set_markeredgecolor(colors[warning])
 
     def error(self, exc):
         self.status.set_text(str(exc))
